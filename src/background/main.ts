@@ -121,6 +121,8 @@ async function handleMessage(message: RuntimeMessage): Promise<ExtensionState | 
       return endSession();
     case "SET_FOCUS_MODE":
       return setFocusMode(message.focusModeId);
+    case "UPDATE_FOCUS_MODE_DOMAINS":
+      return updateFocusModeDomains(message.focusModeId, message.restrictedDomains);
     case "ADD_TASK":
       return addTask(message.text);
     case "TOGGLE_TASK":
@@ -284,6 +286,27 @@ async function setFocusMode(focusModeId: FocusModeId): Promise<ExtensionState> {
   if (nextState.currentSession) {
     nextState.currentSession.focusModeId = fallbackId;
   }
+
+  const persisted = await persistState(nextState);
+  await notifyActiveTabToRefresh();
+  return persisted;
+}
+
+async function updateFocusModeDomains(
+  focusModeId: FocusModeId,
+  restrictedDomains: string[]
+): Promise<ExtensionState> {
+  const state = await getStoredState();
+  const mode = state.focusModes[focusModeId];
+  if (!mode) {
+    return state;
+  }
+
+  const nextState = structuredClone(state) as ExtensionState;
+  nextState.focusModes[focusModeId] = {
+    ...mode,
+    restrictedDomains: normalizeDomains(restrictedDomains)
+  };
 
   const persisted = await persistState(nextState);
   await notifyActiveTabToRefresh();
@@ -942,6 +965,15 @@ function slugifyModeName(name: string): string {
     .replace(/^-+|-+$/g, "");
 
   return base ? `${base}-${Math.random().toString(36).slice(2, 6)}` : createId("mode");
+}
+
+function normalizeDomains(values: string[]): string[] {
+  return [...new Set(
+    values
+      .map((value) => value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, ""))
+      .map((value) => value.replace(/^www\./, ""))
+      .filter(Boolean)
+  )];
 }
 
 function getFirstOpenTaskId(tasks: Task[]): string | null {

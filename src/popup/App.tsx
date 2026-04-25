@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getDomainBreakdown, getHeatmapCells, getRealityAwarenessMessage } from "../shared/analytics";
 import type { ExtensionState, FocusMode, FocusModeId, NewFocusModeInput, Task, TimerType } from "../shared/types";
 import {
+  extractDomain,
   formatCompactDuration,
   formatDuration,
   getDateRangeKeys,
@@ -61,6 +62,8 @@ export default function App() {
   const [onboardingName, setOnboardingName] = useState("");
   const [onboardingModeId, setOnboardingModeId] = useState<FocusModeId>("pomodoro");
   const [onboardingWidgetEnabled, setOnboardingWidgetEnabled] = useState(true);
+  const [blockedDomainDraft, setBlockedDomainDraft] = useState("");
+  const [currentTabDomain, setCurrentTabDomain] = useState<string | null>(null);
   const previousRank = useRef<string | null>(null);
   const [rankPulse, setRankPulse] = useState(false);
   const isEmbedded = useMemo(() => new URLSearchParams(window.location.search).get("embedded") === "1", []);
@@ -97,6 +100,29 @@ export default function App() {
   const view = useMemo(() => buildViewModel(state, now), [state, now]);
 
   useEffect(() => {
+    setBlockedDomainDraft(view.focusMode.restrictedDomains.join(", "));
+  }, [view.focusMode.id, view.focusMode.restrictedDomains]);
+
+  useEffect(() => {
+    const loadCurrentTabDomain = async (): Promise<void> => {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!tab?.url) {
+          setCurrentTabDomain(null);
+          return;
+        }
+
+        const domain = extractDomain(tab.url);
+        setCurrentTabDomain(domain === "Browser" || domain === "Local Files" ? null : domain);
+      } catch {
+        setCurrentTabDomain(null);
+      }
+    };
+
+    void loadCurrentTabDomain();
+  }, []);
+
+  useEffect(() => {
     if (previousRank.current && previousRank.current !== view.honorTitle) {
       setRankPulse(true);
       const timeout = window.setTimeout(() => setRankPulse(false), 1600);
@@ -128,6 +154,39 @@ export default function App() {
     setModeForm(INITIAL_MODE_FORM);
   };
 
+  const saveBlockedDomains = async (): Promise<void> => {
+    await send({
+      type: "UPDATE_FOCUS_MODE_DOMAINS",
+      focusModeId: view.focusMode.id,
+      restrictedDomains: parseRestrictedDomains(blockedDomainDraft)
+    });
+  };
+
+  const addCurrentSiteToBlockedList = (): void => {
+    if (!currentTabDomain) {
+      return;
+    }
+
+    const nextDomains = new Set(parseRestrictedDomains(blockedDomainDraft));
+    nextDomains.add(currentTabDomain);
+    setBlockedDomainDraft([...nextDomains].join(", "));
+  };
+
+  const blockCurrentSiteNow = async (): Promise<void> => {
+    if (!currentTabDomain) {
+      return;
+    }
+
+    const nextDomains = new Set(view.focusMode.restrictedDomains);
+    nextDomains.add(currentTabDomain);
+
+    await send({
+      type: "UPDATE_FOCUS_MODE_DOMAINS",
+      focusModeId: view.focusMode.id,
+      restrictedDomains: [...nextDomains]
+    });
+  };
+
   const completeOnboarding = async (): Promise<void> => {
     await send({
       type: "UPDATE_SETTINGS",
@@ -154,6 +213,7 @@ export default function App() {
       : "PAUSE_SESSION";
 
   const showOnboarding = !isLoading && !state.settings.onboardingCompletedAt;
+  const isCurrentSiteBlocked = currentTabDomain ? view.focusMode.restrictedDomains.includes(currentTabDomain) : false;
 
   return (
     <main className="relative min-h-[580px] overflow-hidden bg-transparent text-snow">
@@ -436,6 +496,78 @@ export default function App() {
                   </div>
 
                   <div className="rounded-3xl border border-white/10 bg-white/5 p-4">
+                    <SectionHeader
+                      title={`${view.focusMode.name} blocked sites`}
+                      subtitle="Keep this list short and intentional. These rules define what the mode protects."
+                    />
+                    <div className="mt-4 flex gap-2">
+                      <input
+                        className="flex-1 rounded-2xl border border-white/10 bg-black/10 px-4 py-3 text-sm text-snow outline-none placeholder:text-cloud/70 focus:border-white/30"
+                        placeholder="reddit.com, youtube.com"
+                        value={blockedDomainDraft}
+                        onChange={(event) => setBlockedDomainDraft(event.target.value)}
+                      />
+                      <button
+                        className="rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-ink transition hover:brightness-105"
+                        onClick={() => void saveBlockedDomains()}
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {view.focusMode.restrictedDomains.length === 0 ? (
+                        <span className="text-sm text-cloud">No blocked sites yet for this mode.</span>
+                      ) : (
+                        view.focusMode.restrictedDomains.map((domain) => (
+                          <button
+                            key={domain}
+                            className="rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs uppercase tracking-[0.16em] text-cloud transition hover:bg-white/10 hover:text-snow"
+                            onClick={() =>
+                              setBlockedDomainDraft(
+                                view.focusMode.restrictedDomains.filter((value) => value !== domain).join(", ")
+                              )
+                            }
+                            title={`Remove ${domain}`}
+                          >
+                            {domain} ×
+                          </button>
+                        ))
+                      )}
+                    </div>
+                    <div className="mt-4 flex gap-2">
+                      <button
+                        className={clsx(
+                          "rounded-2xl border px-4 py-3 text-sm font-semibold transition",
+                          currentTabDomain && !isCurrentSiteBlocked
+                            ? "border-white/10 bg-white/5 text-snow hover:bg-white/10"
+                            : "border-white/5 bg-white/3 text-cloud"
+                        )}
+                        disabled={!currentTabDomain || isCurrentSiteBlocked}
+                        onClick={() => void blockCurrentSiteNow()}
+                      >
+                        {currentTabDomain
+                          ? isCurrentSiteBlocked
+                            ? `${currentTabDomain} already blocked`
+                            : `Block ${currentTabDomain}`
+                          : "Open a site to block it quickly"}
+                      </button>
+                      <button
+                        className="rounded-2xl border border-white/10 bg-transparent px-4 py-3 text-sm font-semibold text-cloud transition hover:bg-white/5 hover:text-snow"
+                        onClick={addCurrentSiteToBlockedList}
+                        disabled={!currentTabDomain}
+                      >
+                        Add to draft
+                      </button>
+                      <button
+                        className="rounded-2xl border border-white/10 bg-transparent px-4 py-3 text-sm font-semibold text-cloud transition hover:bg-white/5 hover:text-snow"
+                        onClick={() => setBlockedDomainDraft(view.focusMode.restrictedDomains.join(", "))}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-3xl border border-white/10 bg-white/5 p-4">
                     <SectionHeader title="Create a custom mode" subtitle="Only add one if it changes how you work." />
                     <div className="mt-4 grid grid-cols-2 gap-3">
                       <LabeledField label="Name">
@@ -621,10 +753,7 @@ function buildModePayload(form: ModeFormState): NewFocusModeInput | null {
 
   const timerDurationMinutes = Number(form.timerDurationMinutes || 0);
   const breakDurationMinutes = Number(form.breakDurationMinutes || 0);
-  const restrictedDomains = form.restrictedDomains
-    .split(",")
-    .map((value) => value.trim().replace(/^https?:\/\//, "").replace(/\/$/, ""))
-    .filter(Boolean);
+  const restrictedDomains = parseRestrictedDomains(form.restrictedDomains);
 
   return {
     name,
@@ -636,6 +765,16 @@ function buildModePayload(form: ModeFormState): NewFocusModeInput | null {
     notificationIntervalMs: 30 * 60 * 1000,
     accentColor: form.accentColor
   };
+}
+
+function parseRestrictedDomains(value: string): string[] {
+  return [...new Set(
+    value
+      .split(",")
+      .map((item) => item.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, ""))
+      .map((item) => item.replace(/^www\./, ""))
+      .filter(Boolean)
+  )];
 }
 
 function OnboardingScreen(props: {

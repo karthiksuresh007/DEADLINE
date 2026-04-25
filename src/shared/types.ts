@@ -160,6 +160,7 @@ export type RuntimeMessage =
   | { type: "RESUME_SESSION" }
   | { type: "END_SESSION" }
   | { type: "SET_FOCUS_MODE"; focusModeId: FocusModeId }
+  | { type: "UPDATE_FOCUS_MODE_DOMAINS"; focusModeId: FocusModeId; restrictedDomains: string[] }
   | { type: "ADD_TASK"; text: string }
   | { type: "TOGGLE_TASK"; taskId: string }
   | { type: "DELETE_TASK"; taskId: string }
